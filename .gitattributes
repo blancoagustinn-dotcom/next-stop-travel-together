@@ -1,0 +1,5 @@
+# Normaliza los saltos de línea a LF dentro del repo (evita ruido entre Windows/Mac/Linux).
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.ico binary
