@@ -10,14 +10,12 @@ export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
   const month = searchParams.get("month");
 
-  let query = supabase.from("reels").select("*");
-  if (month) query = query.eq("month", month);
-  query = query
+  const base = supabase.from("reels").select("*");
+  const filtered = month ? base.eq("month", month) : base;
+  const { data, error } = await filtered
     .order("week", { ascending: true })
     .order("order_num", { ascending: true, nullsFirst: false })
     .order("created_at", { ascending: true });
-
-  const { data, error } = await query;
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
   return NextResponse.json({ reels: data });
 }
