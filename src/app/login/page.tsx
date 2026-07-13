@@ -22,7 +22,20 @@ export default function LoginPage() {
     });
     setLoading(false);
     if (error) {
-      setError("Email o contraseña incorrectos.");
+      const m = (error.message || "").toLowerCase();
+      if (m.includes("not confirmed")) {
+        setError(
+          "El usuario existe pero su email no está confirmado. En Supabase → Authentication → Providers → Email, desactivá “Confirm email” (o recreá el usuario con “Auto Confirm User”).",
+        );
+      } else if (m.includes("invalid login")) {
+        setError("Email o contraseña incorrectos.");
+      } else if (m.includes("api key") || m.includes("apikey")) {
+        setError(
+          "Problema con las claves de Supabase en Vercel. Revisá NEXT_PUBLIC_SUPABASE_URL y NEXT_PUBLIC_SUPABASE_ANON_KEY.",
+        );
+      } else {
+        setError(error.message); // muestra el motivo real de Supabase
+      }
       return;
     }
     router.push("/planner");
