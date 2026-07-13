@@ -24,7 +24,7 @@ export function computeStats(
   reels: Reel[],
   metrics: Metric[],
 ): ReportStats {
-  const reelById = new Map(reels.map((r) => [r.id, r]));
+  const reelById = new Map<string, Reel>(reels.map((r) => [r.id, r]));
   const byReel = new Map<string, PieceAgg>();
 
   let matchedRows = 0;
