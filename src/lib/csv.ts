@@ -18,6 +18,45 @@ export interface ParsedMetricRow {
   raw: Record<string, string>;
 }
 
+// Postgres (jsonb/text) no soporta el caracter nulo (char code 0). Lo sacamos
+// de cualquier texto antes de guardarlo, o el insert falla con
+// "unsupported Unicode escape sequence".
+const NULL_CHAR = String.fromCharCode(0);
+function stripNull(s: string): string {
+  return s.split(NULL_CHAR).join("");
+}
+
+// Detecta la codificación por el BOM y decodifica correctamente.
+// Muchos exports de Excel/Meta vienen en UTF-16, que leído como UTF-8
+// mete caracteres nulos entre cada letra.
+function decodeBuffer(buffer: Buffer): string {
+  if (buffer.length >= 2 && buffer[0] === 0xff && buffer[1] === 0xfe) {
+    return buffer.toString("utf16le", 2); // UTF-16 LE
+  }
+  if (buffer.length >= 2 && buffer[0] === 0xfe && buffer[1] === 0xff) {
+    // UTF-16 BE: invertimos los bytes y leemos como LE
+    const swapped = Buffer.from(buffer.subarray(2));
+    for (let i = 0; i + 1 < swapped.length; i += 2) {
+      const t = swapped[i];
+      swapped[i] = swapped[i + 1];
+      swapped[i + 1] = t;
+    }
+    return swapped.toString("utf16le");
+  }
+  let text = buffer.toString("utf8");
+  if (text.charCodeAt(0) === 0xfeff) text = text.slice(1); // saca BOM de UTF-8
+  return text;
+}
+
+// Limpia null bytes de todos los valores de una fila (para el jsonb).
+function sanitizeRow(row: Record<string, string>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(row)) {
+    out[stripNull(String(k))] = typeof v === "string" ? stripNull(v) : v;
+  }
+  return out;
+}
+
 // Convierte un archivo (CSV o XLSX) en filas tipo objeto {header: valor}.
 export function parseTabular(
   fileName: string,
@@ -37,7 +76,7 @@ export function parseTabular(
   }
 
   // CSV / TSV
-  const text = buffer.toString("utf-8");
+  const text = stripNull(decodeBuffer(buffer));
   const parsed = Papa.parse<Record<string, string>>(text, {
     header: true,
     skipEmptyLines: true,
@@ -137,13 +176,13 @@ export function extractMetricRows(
     }
 
     return {
-      title: colTitle ? String(row[colTitle] ?? "").trim() || null : null,
+      title: colTitle ? stripNull(String(row[colTitle] ?? "")).trim() || null : null,
       date: colDate ? toISODate(row[colDate]) : null,
       reach: colReach ? Math.round(toNumber(row[colReach])) : 0,
       interactions: Math.round(interactions),
       followers_gained: colFollowers ? Math.round(toNumber(row[colFollowers])) : 0,
       platform,
-      raw: row,
+      raw: sanitizeRow(row),
     };
   });
 }
