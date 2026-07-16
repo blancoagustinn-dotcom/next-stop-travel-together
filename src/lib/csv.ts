@@ -96,7 +96,7 @@ function norm(s: string): string {
     .replace(/[̀-ͯ]/g, ""); // saca tildes/diacríticos
 }
 
-// Busca en los headers el primero que contenga alguna de las keywords.
+// Devuelve el primer header que contenga alguna de las keywords.
 function findColumn(headers: string[], keywords: string[]): string | null {
   const normHeaders = headers.map((h) => ({ raw: h, n: norm(h) }));
   for (const kw of keywords) {
@@ -107,6 +107,19 @@ function findColumn(headers: string[], keywords: string[]): string | null {
   return null;
 }
 
+// Devuelve TODOS los headers candidatos, en orden de preferencia.
+function findColumns(headers: string[], keywords: string[]): string[] {
+  const normHeaders = headers.map((h) => ({ raw: h, n: norm(h) }));
+  const out: string[] = [];
+  for (const kw of keywords) {
+    const k = norm(kw);
+    for (const h of normHeaders) {
+      if (h.n.includes(k) && !out.includes(h.raw)) out.push(h.raw);
+    }
+  }
+  return out;
+}
+
 function toNumber(v: string | undefined): number {
   if (!v) return 0;
   // Saca separadores de miles y espacios; deja punto decimal.
@@ -115,24 +128,81 @@ function toNumber(v: string | undefined): number {
   return Number.isFinite(n) ? n : 0;
 }
 
-function toISODate(v: string | undefined): string | null {
+// --- Fechas ---------------------------------------------------------------
+type DateOrder = "mdy" | "dmy";
+
+// Parte una fecha tipo "06/15/2026 13:00" o "15-06-2026" en sus componentes.
+function parseDateParts(v: string | undefined): { a: number; b: number; y: number } | null {
   if (!v) return null;
-  const s = String(v).trim();
-  // Ya viene ISO
-  const iso = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
-  if (iso) return `${iso[1]}-${iso[2]}-${iso[3]}`;
-  // DD/MM/YYYY o MM/DD/YYYY -> asumimos DD/MM (formato local Meta ES)
-  const dmy = s.match(/^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{2,4})/);
-  if (dmy) {
-    let [, d, m, y] = dmy;
-    if (y.length === 2) y = `20${y}`;
-    return `${y}-${m.padStart(2, "0")}-${d.padStart(2, "0")}`;
+  const m = String(v).trim().match(/^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{2,4})/);
+  if (!m) return null;
+  let y = Number(m[3]);
+  if (m[3].length === 2) y = 2000 + y;
+  return { a: Number(m[1]), b: Number(m[2]), y };
+}
+
+function isISO(v: string | undefined): string | null {
+  if (!v) return null;
+  const m = String(v).trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
+  return m ? `${m[1]}-${m[2]}-${m[3]}` : null;
+}
+
+// ¿El archivo usa MM/DD/YYYY o DD/MM/YYYY? Lo deducimos mirando todos los
+// valores: si algún primer componente es > 12, es DD/MM; si algún segundo
+// componente es > 12, es MM/DD. Meta suele exportar en MM/DD (formato US).
+function detectDateOrder(values: (string | undefined)[]): DateOrder {
+  let looksMDY = false;
+  let looksDMY = false;
+  for (const v of values) {
+    const p = parseDateParts(v);
+    if (!p) continue;
+    if (p.a > 12) looksDMY = true;
+    if (p.b > 12) looksMDY = true;
   }
-  const parsed = new Date(s);
-  if (!Number.isNaN(parsed.getTime())) {
-    return parsed.toISOString().slice(0, 10);
+  if (looksMDY && !looksDMY) return "mdy";
+  if (looksDMY && !looksMDY) return "dmy";
+  return "mdy"; // por defecto, formato de Meta
+}
+
+function toISODate(v: string | undefined, order: DateOrder): string | null {
+  const iso = isISO(v);
+  if (iso) return iso;
+
+  const p = parseDateParts(v);
+  if (p) {
+    const month = order === "mdy" ? p.a : p.b;
+    const day = order === "mdy" ? p.b : p.a;
+    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+      return `${p.y}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+    }
   }
+
+  const parsed = new Date(String(v ?? ""));
+  if (!Number.isNaN(parsed.getTime())) return parsed.toISOString().slice(0, 10);
   return null;
+}
+
+// Entre varias columnas candidatas a "fecha", elige la que realmente tenga
+// fechas. Necesario porque Meta exporta una columna "Fecha" cuyo valor es
+// "Total" (es la etiqueta de agregación, no una fecha).
+function pickDateColumn(
+  rows: Record<string, string>[],
+  candidates: string[],
+): string | null {
+  let best: string | null = null;
+  let bestScore = 0;
+  for (const c of candidates) {
+    let score = 0;
+    for (const r of rows) {
+      const v = r[c];
+      if (isISO(v) || parseDateParts(v)) score++;
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      best = c;
+    }
+  }
+  return bestScore > 0 ? best : null;
 }
 
 // Mapea filas crudas a métricas normalizadas.
@@ -147,21 +217,41 @@ export function extractMetricRows(
     "titulo", "title", "descripcion", "description", "publicacion",
     "post", "caption", "nombre", "contenido",
   ]);
-  const colDate = findColumn(headers, [
-    "fecha", "date", "publicado", "published", "hora de publicacion", "time",
+
+  // La fecha se elige entre candidatas, quedándonos con la que tenga
+  // fechas de verdad (Meta trae una columna "Fecha" que dice "Total").
+  const dateCandidates = findColumns(headers, [
+    "hora de publicacion", "fecha de publicacion", "publication time",
+    "publish time", "publicado", "published", "date", "fecha", "hora", "time",
   ]);
+  const colDate = pickDateColumn(rows, dateCandidates);
+  const dateOrder = colDate
+    ? detectDateOrder(rows.map((r) => r[colDate]))
+    : "mdy";
+
   const colReach = findColumn(headers, [
-    "alcance", "reach", "impresiones", "impressions", "views", "reproducciones",
+    "alcance", "reach", "impresiones", "impressions",
+  ]);
+  const colViews = findColumn(headers, [
+    "visualizaciones", "reproducciones", "views", "plays",
   ]);
   const colInteractions = findColumn(headers, [
     "interacciones", "interactions", "engagement", "interaccion",
   ]);
-  const colLikes = findColumn(headers, ["me gusta", "likes", "reacciones", "reactions"]);
+  const colLikes = findColumn(headers, [
+    "me gusta", "likes", "reacciones", "reactions",
+  ]);
   const colComments = findColumn(headers, ["comentarios", "comments"]);
-  const colShares = findColumn(headers, ["compartidos", "veces compartido", "shares", "compartir"]);
-  const colSaves = findColumn(headers, ["guardados", "saves", "guardar"]);
+  const colShares = findColumn(headers, [
+    "veces que se compartio", "compartidos", "compartido", "compartio",
+    "shares", "compartir",
+  ]);
+  const colSaves = findColumn(headers, [
+    "veces que se guardo", "guardados", "guardado", "guardo", "saves",
+  ]);
   const colFollowers = findColumn(headers, [
-    "seguidores", "followers", "follows", "nuevos seguidores", "net follows",
+    "seguimientos", "nuevos seguidores", "seguidores", "net follows",
+    "followers", "follows",
   ]);
 
   return rows.map((row) => {
@@ -175,10 +265,17 @@ export function extractMetricRows(
         (colSaves ? toNumber(row[colSaves]) : 0);
     }
 
+    // Si no hay "Alcance", usamos visualizaciones como aproximación.
+    const reach = colReach
+      ? Math.round(toNumber(row[colReach]))
+      : colViews
+        ? Math.round(toNumber(row[colViews]))
+        : 0;
+
     return {
       title: colTitle ? stripNull(String(row[colTitle] ?? "")).trim() || null : null,
-      date: colDate ? toISODate(row[colDate]) : null,
-      reach: colReach ? Math.round(toNumber(row[colReach])) : 0,
+      date: colDate ? toISODate(row[colDate], dateOrder) : null,
+      reach,
       interactions: Math.round(interactions),
       followers_gained: colFollowers ? Math.round(toNumber(row[colFollowers])) : 0,
       platform,
